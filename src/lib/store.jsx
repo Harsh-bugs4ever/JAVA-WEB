@@ -3,7 +3,9 @@ import { MODULES } from "../data/curriculum.js";
 import { today, uid } from "./format.js";
 
 const STORE_KEY = "javaJourney.react.v1";
-export const DEFAULT_MODEL = "llama-3.3-70b-versatile";
+export const DEFAULT_MODEL = "openai/gpt-oss-120b";
+// Models Groq has retired; saved settings pointing at them are moved to the default.
+const RETIRED_MODELS = ["llama-3.3-70b-versatile", "llama3-70b-8192", "llama-3.1-70b-versatile"];
 
 /*
   progress[moduleId] = { done: { [subtopicIndex]: "YYYY-MM-DD" }, projectDone: "YYYY-MM-DD" | null }
@@ -34,6 +36,7 @@ function load() {
 function normalize(s) {
   const d = defaultState();
   const out = { ...d, ...s, settings: { ...d.settings, ...s.settings }, progress: { ...d.progress } };
+  if (!out.settings.model || RETIRED_MODELS.includes(out.settings.model)) out.settings.model = DEFAULT_MODEL;
   MODULES.forEach(m => { if (s.progress?.[m.id]) out.progress[m.id] = { done: {}, projectDone: null, ...s.progress[m.id] }; });
   return out;
 }

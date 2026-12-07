@@ -3,23 +3,53 @@ import { DEFAULT_MODEL } from "./store.jsx";
 
 const GROQ_URL = "https://api.groq.com/openai/v1";
 
-// If a key is entered in Settings, call Groq directly from the browser.
-// Otherwise go through /api/groq, where the server adds GROQ_API_KEY from its environment.
-export async function groqChat(settings, messages, { json = true, temperature = 0.7 } = {}) {
+// Preferred models, best first. Used when the configured model has been retired.
+const PREFERRED = ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"];
+const NOT_CHAT = /whisper|tts|guard|orpheus|safeguard|allam|embed/i;
+let autoModel = null; // model picked automatically after a model_not_found error
+
+async function send(settings, model, messages, json, temperature) {
   const body = JSON.stringify({
-    model: settings.model || DEFAULT_MODEL,
+    model,
     messages,
     temperature,
     ...(json ? { response_format: { type: "json_object" } } : {}),
+    ...(/gpt-oss/.test(model) ? { reasoning_effort: "low" } : {}),
   });
-  const res = settings.apiKey
-    ? await fetch(`${GROQ_URL}/chat/completions`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${settings.apiKey}` }, body })
-    : await fetch("/api/groq", { method: "POST", headers: { "Content-Type": "application/json" }, body });
+  // With a key in Settings, call Groq directly; otherwise /api/groq adds GROQ_API_KEY server-side.
+  return settings.apiKey
+    ? fetch(`${GROQ_URL}/chat/completions`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${settings.apiKey}` }, body })
+    : fetch("/api/groq", { method: "POST", headers: { "Content-Type": "application/json" }, body });
+}
+
+async function readError(res) {
+  try { const e = (await res.json()).error || {}; return { code: e.code, msg: e.message || "" }; }
+  catch { return { code: null, msg: "" }; }
+}
+
+export async function groqChat(settings, messages, { json = true, temperature = 0.7 } = {}) {
+  let model = autoModel || settings.model || DEFAULT_MODEL;
+  let res = await send(settings, model, messages, json, temperature);
   if (!res.ok) {
-    let msg = `${res.status}`;
-    try { msg += " — " + (await res.json()).error.message; } catch { /* ignore */ }
-    throw new Error("Groq error " + msg);
+    let err = await readError(res);
+    if (res.status === 404 || err.code === "model_not_found") {
+      // The model was retired: pick the best available one and retry once.
+      const ids = await groqModels(settings.apiKey).catch(() => []);
+      const pick = PREFERRED.find(id => ids.includes(id)) || ids[0];
+      if (pick && pick !== model) {
+        autoModel = model = pick;
+        res = await send(settings, model, messages, json, temperature);
+        if (res.ok) return parse(res, json);
+        err = await readError(res);
+      }
+    }
+    throw new Error(`Groq error ${res.status}${err.msg ? " — " + err.msg : ""}`);
   }
+  return parse(res, json);
+}
+export const activeModel = settings => autoModel || settings.model || DEFAULT_MODEL;
+
+async function parse(res, json) {
   const text = (await res.json()).choices[0].message.content;
   return json ? JSON.parse(text) : text;
 }
@@ -29,7 +59,7 @@ export async function groqModels(apiKey) {
     ? await fetch(`${GROQ_URL}/models`, { headers: { Authorization: `Bearer ${apiKey}` } })
     : await fetch("/api/groq?path=models");
   if (!res.ok) throw new Error(`Could not load models (${res.status})`);
-  return (await res.json()).data.map(m => m.id).filter(id => !/whisper|tts|guard|orpheus/i.test(id)).sort();
+  return (await res.json()).data.map(m => m.id).filter(id => !NOT_CHAT.test(id)).sort();
 }
 
 // Does the server have GROQ_API_KEY? Cached for the session.
